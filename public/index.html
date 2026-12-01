@@ -122,22 +122,37 @@ function toggleAuthMode() {
   document.getElementById('regError').textContent = '';
 }
 
-function getLocalFallback(u, p, isRegister) {
-  if (u === 'RaY' && p === 'ben') {
-    return { user: 'RaY', pass: 'ben', money: 1e308, power: 1e308, speed: 22, capacity: 100, inventory: [], creatures: [], day: 100 };
+function mergeBestSave(user, serverData, passUsed) {
+  const key = 'robaHuevo_save_' + user;
+  let localData = null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) localData = JSON.parse(raw);
+  } catch (e) {}
+
+  if (!localData) {
+    return { ...serverData, pass: passUsed || serverData.pass || '' };
   }
-  const key = 'robaHuevo_acc_' + u;
-  const saved = localStorage.getItem(key);
-  if (isRegister) {
-    if (saved) return null;
-    const newAcc = { user: u, pass: p, money: 100, power: 10, speed: 10, capacity: 5, inventory: [], creatures: [], day: 1 };
-    localStorage.setItem(key, JSON.stringify(newAcc));
-    return newAcc;
-  } else {
-    if (!saved) return null;
-    const parsed = JSON.parse(saved);
-    return parsed.pass === p ? parsed : 'WRONG_PASS';
-  }
+
+  const sCreatures = Array.isArray(serverData.creatures) ? serverData.creatures : [];
+  const lCreatures = Array.isArray(localData.creatures) ? localData.creatures : [];
+  const bestCreatures = lCreatures.length > sCreatures.length ? lCreatures : sCreatures;
+
+  const sInv = Array.isArray(serverData.inventory) ? serverData.inventory : [];
+  const lInv = Array.isArray(localData.inventory) ? localData.inventory : [];
+  const bestInv = lInv.length > sInv.length ? lInv : sInv;
+
+  return {
+    user,
+    pass: passUsed || serverData.pass || localData.pass || '',
+    money: Math.max(Number(serverData.money || 0), Number(localData.money || 0)),
+    power: Math.max(Number(serverData.power || 0), Number(localData.power || 0)),
+    speed: Math.max(Number(serverData.speed || 10), Number(localData.speed || 10)),
+    capacity: Math.max(Number(serverData.capacity || 5), Number(localData.capacity || 5)),
+    inventory: bestInv,
+    creatures: bestCreatures,
+    day: Math.max(Number(serverData.day || 1), Number(localData.day || 1))
+  };
 }
 
 function tryLogin() {
@@ -147,34 +162,35 @@ function tryLogin() {
   if (!u || !p) { errEl.textContent = 'Rellena todos los campos'; return; }
 
   errEl.style.color = '#ffd45c';
-  errEl.textContent = 'Conectando...';
+  errEl.textContent = 'Conectando con el servidor...';
 
   initSocket();
-  if (socket && socket.connected) {
-    socket.off('loginResponse');
-    socket.emit('loginRequest', { user: u, pass: p });
-    socket.on('loginResponse', (res) => {
-      if (res.success) {
-        currentUser = u;
-        localStorage.setItem('robaHuevo_acc_' + u, JSON.stringify(res.data));
-        startGameWithData(res.data);
-      } else {
-        errEl.style.color = '#f87171';
-        errEl.textContent = res.message;
-      }
-    });
-  } else {
-    const acc = getLocalFallback(u, p, false);
-    if (!acc) {
-      errEl.style.color = '#f87171';
-      errEl.textContent = 'La cuenta no existe. ¡Regístrate!';
-    } else if (acc === 'WRONG_PASS') {
-      errEl.style.color = '#f87171';
-      errEl.textContent = 'Contraseña incorrecta';
-    } else {
+  if (!socket) {
+    errEl.style.color = '#f87171';
+    errEl.textContent = 'No se pudo cargar Socket.IO.';
+    return;
+  }
+
+  socket.off('loginResponse');
+  socket.once('loginResponse', (res) => {
+    if (res.success) {
       currentUser = u;
-      startGameWithData(acc);
+      const merged = mergeBestSave(u, res.data, p);
+      localStorage.setItem('robaHuevo_save_' + u, JSON.stringify(merged));
+      socket.emit('saveGameData', { user: u, data: merged });
+      startGameWithData(merged, p);
+    } else {
+      errEl.style.color = '#f87171';
+      errEl.textContent = res.message;
     }
+  });
+
+  if (socket.connected) {
+    socket.emit('loginRequest', { user: u, pass: p });
+  } else {
+    socket.once('connect', () => {
+      socket.emit('loginRequest', { user: u, pass: p });
+    });
   }
 }
 
@@ -185,62 +201,47 @@ function tryRegister() {
   if (!u || !p) { errEl.textContent = 'Rellena todos los campos'; return; }
 
   errEl.style.color = '#ffd45c';
-  errEl.textContent = 'Creando cuenta...';
+  errEl.textContent = 'Creando cuenta en el servidor...';
 
   initSocket();
-  if (socket && socket.connected) {
-    socket.off('registerResponse');
-    socket.emit('registerRequest', { user: u, pass: p });
-    socket.on('registerResponse', (res) => {
-      if (res.success) {
-        currentUser = u;
-        localStorage.setItem('robaHuevo_acc_' + u, JSON.stringify(res.data));
-        startGameWithData(res.data);
-      } else {
-        errEl.style.color = '#f87171';
-        errEl.textContent = res.message;
-      }
-    });
-  } else {
-    const acc = getLocalFallback(u, p, true);
-    if (!acc) {
-      errEl.style.color = '#f87171';
-      errEl.textContent = 'Este usuario ya existe. Inicia sesión.';
-    } else {
+  if (!socket) {
+    errEl.style.color = '#f87171';
+    errEl.textContent = 'No se pudo cargar Socket.IO.';
+    return;
+  }
+
+  socket.off('registerResponse');
+  socket.once('registerResponse', (res) => {
+    if (res.success) {
       currentUser = u;
-      startGameWithData(acc);
+      localStorage.setItem('robaHuevo_save_' + u, JSON.stringify({ ...res.data, pass: p }));
+      startGameWithData(res.data, p);
+    } else {
+      errEl.style.color = '#f87171';
+      errEl.textContent = res.message;
     }
+  });
+
+  if (socket.connected) {
+    socket.emit('registerRequest', { user: u, pass: p });
+  } else {
+    socket.once('connect', () => {
+      socket.emit('registerRequest', { user: u, pass: p });
+    });
   }
 }
 
-function startGameWithData(data) {
+function startGameWithData(data, passUsed = '') {
   if (gameStarted) return;
   gameStarted = true;
+  data.pass = passUsed || data.pass || '';
   document.getElementById('authScreen').style.display = 'none';
   initGame(data);
 }
 
 function initGame(savedData) {
   let otherPlayers = {};
-
-  if (socket) {
-    socket.on('currentPlayers', (players) => {
-      otherPlayers = players;
-      delete otherPlayers[socket.id];
-    });
-    socket.on('newPlayer', (playerInfo) => {
-      otherPlayers[playerInfo.id] = playerInfo;
-    });
-    socket.on('playerMoved', (playerInfo) => {
-      if (otherPlayers[playerInfo.id]) {
-        otherPlayers[playerInfo.id].x = playerInfo.x;
-        otherPlayers[playerInfo.id].z = playerInfo.z;
-      }
-    });
-    socket.on('disconnectPlayer', (id) => {
-      delete otherPlayers[id];
-    });
-  }
+  let sharedDroppedEggs = [];
 
   const canvas=document.getElementById('game');
   const ctx=canvas.getContext('2d');
@@ -249,8 +250,8 @@ function initGame(savedData) {
   const SAFE=750, GARDEN_X=350, GARDEN_Y=700;
   const MAP_W=75000, MAP_H=1000;
   
-  const DURACION_DIA = 120000;   // 120 segundos de día
-  const DURACION_NOCHE = 10000;  // 10 segundos de noche
+  const DURACION_DIA = 120000;
+  const DURACION_NOCHE = 10000;
 
   const zones=[
    {name:'Bosque',need:10,color:'#438d40',boss:'🌳',open:8,reward:25,income:3,creatures:['Pollito del bosque','Zorro verde','Ciervo pequeño']},
@@ -313,18 +314,22 @@ function initGame(savedData) {
 
   let player={
     x:250, y:700,
-    speed: isAdmin ? 22 : savedData.speed,
-    power: isAdmin ? 1e308 : savedData.power,
-    money: isAdmin ? 1e308 : savedData.money,
-    capacity: isAdmin ? 100 : savedData.capacity,
-    inventory: savedData.inventory || [],
+    speed: isAdmin ? 22 : (savedData.speed || 10),
+    power: isAdmin ? 1e308 : (savedData.power || 10),
+    money: isAdmin ? 1e308 : (savedData.money || 100),
+    capacity: isAdmin ? 100 : (savedData.capacity || 5),
+    inventory: Array.isArray(savedData.inventory) ? savedData.inventory : [],
     carrying: null
   };
 
   let eggs=[], bosses=[], creatures=[], keys={};
   let cameraX=0, night=false, day=savedData.day || 1, phaseStart=Date.now(), lastIncome=Date.now();
-  creatures = savedData.creatures || [];
+  creatures = Array.isArray(savedData.creatures) ? savedData.creatures : [];
   let shopOpen=false, messageTimer=null;
+
+  function getVisibleEggs() {
+    return [...eggs.filter(e => !e.carried), ...sharedDroppedEggs];
+  }
 
   function saveGame(){
     if(!currentUser) return;
@@ -339,7 +344,9 @@ function initGame(savedData) {
       creatures: creatures,
       day: day
     };
-    localStorage.setItem('robaHuevo_acc_' + currentUser, JSON.stringify(payload));
+    try {
+      localStorage.setItem('robaHuevo_save_' + currentUser, JSON.stringify(payload));
+    } catch (e) {}
     if(socket && socket.connected) {
       socket.emit('saveGameData', { user: currentUser, data: payload });
     }
@@ -364,6 +371,26 @@ function initGame(savedData) {
 
   function amount(){
    if(isAdmin) return 1e300;
+   if(player.power>=1e32) return 1e31;
+   if(player.power>=1e29) return 1e28;
+   if(player.power>=1e26) return 1e25;
+   if(player.power>=1e23) return 1e22;
+   if(player.power>=1e20) return 1e19;
+   if(player.power>=100000000000000000) return 10000000000000000;
+   if(player.power>=10000000000000000) return 1000000000000000;
+   if(player.power>=1000000000000000) return 100000000000000;
+   if(player.power>=100000000000000) return 10000000000000;
+   if(player.power>=10000000000000) return 1000000000000;
+   if(player.power>=1000000000000) return 100000000000;
+   if(player.power>=100000000000) return 10000000000;
+   if(player.power>=10000000000) return 1000000000;
+   if(player.power>=1000000000) return 100000000;
+   if(player.power>=100000000) return 10000000;
+   if(player.power>=10000000) return 1000000;
+   if(player.power>=3000000) return 100000;
+   if(player.power>=100000) return 10000;
+   if(player.power>=25000) return 1000;
+   if(player.power>=10000) return 100;
    return 10;
   }
   function speedPrice(){ return isAdmin ? 0 : amount() * 50; }
@@ -416,8 +443,8 @@ function initGame(savedData) {
     document.getElementById('shopAmount').textContent = fmt(amount());
     document.getElementById('shopPrice').textContent = isAdmin ? '0 (ADMIN)' : fmt(speedPrice());
     const buyButton = document.getElementById('buySpeed');
-    buyButton.textContent = isAdmin ? `⚡ Poder Infinito` : `⚡ Comprar Poder`;
-    document.getElementById('buyCapacity').textContent = isAdmin ? `🎒 Ampliar capacidad (GRATIS)` : `🎒 Ampliar capacidad`;
+    buyButton.textContent = isAdmin ? `⚡ Poder Infinito` : `⚡ Comprar +${fmt(amount())} de Poder (${fmt(speedPrice())} monedas)`;
+    document.getElementById('buyCapacity').textContent = isAdmin ? `🎒 Ampliar capacidad (GRATIS)` : `🎒 Ampliar capacidad (${fmt(250 + (player.capacity - 5) * 250)} monedas)`;
   }
 
   document.getElementById('buySpeed').onclick = function () {
@@ -428,6 +455,14 @@ function initGame(savedData) {
       updateHud(); updateShop(); saveGame();
       return;
     }
+    const cost = speedPrice();
+    const increase = amount();
+    if (player.money < cost) { say('No tienes suficientes monedas.'); return; }
+    player.money -= cost;
+    player.power += increase;
+    player.speed = Math.min(22, 10 + Math.floor(Math.log10(player.power + 1) * 1.2));
+    say('¡Compraste +' + fmt(increase) + ' de poder y velocidad!');
+    updateHud(); updateShop(); saveGame();
   };
 
   document.getElementById('autoBuyToggle').onchange = function(e) {
@@ -441,6 +476,10 @@ function initGame(savedData) {
      say('¡Capacidad aumentada!');updateHud();updateShop();saveGame();
      return;
    }
+   const cost=250+(player.capacity-5)*250;
+   if(player.money<cost){say('No tienes suficientes monedas.');return}
+   player.money-=cost;player.capacity++;
+   say('¡Capacidad aumentada!');updateHud();updateShop();saveGame();
   };
   $('closeShop').onclick=closeShop;
 
@@ -449,19 +488,49 @@ function initGame(savedData) {
       say('No llevas ningún huevo para soltar.');
       return;
     }
-    const droppedEgg = player.carrying;
-    droppedEgg.x = player.x + 40;
-    droppedEgg.y = player.y;
-    droppedEgg.carried = false;
-    droppedEgg.stolen = false;
-    
-    eggs.push(droppedEgg);
+    const droppedEgg = {
+      ...player.carrying,
+      x: Math.max(60, Math.min(MAP_W - 60, player.x + 40)),
+      y: Math.max(170, Math.min(MAP_H - 100, player.y)),
+      carried: false,
+      stolen: false
+    };
+
     player.carrying = null;
     document.getElementById('dropEggBtn').style.display = 'none';
-    say('🥚 ¡Has soltado el huevo al suelo!');
+    sharedDroppedEggs = sharedDroppedEggs.filter(item => item.id !== droppedEgg.id);
+    sharedDroppedEggs.push(droppedEgg);
+
+    if (socket && socket.connected) {
+      socket.emit('dropEgg', droppedEgg);
+    }
+
+    say('🥚 ¡Has soltado el huevo al suelo! Tu amigo puede verlo y recogerlo con E.');
     updateHud();
     saveGame();
   };
+
+  if (socket) {
+    socket.on('currentPlayers', (players) => {
+      otherPlayers = players;
+      delete otherPlayers[socket.id];
+    });
+    socket.on('newPlayer', (playerInfo) => {
+      otherPlayers[playerInfo.id] = playerInfo;
+    });
+    socket.on('playerMoved', (playerInfo) => {
+      if (otherPlayers[playerInfo.id]) {
+        otherPlayers[playerInfo.id].x = playerInfo.x;
+        otherPlayers[playerInfo.id].z = playerInfo.z;
+      }
+    });
+    socket.on('disconnectPlayer', (id) => {
+      delete otherPlayers[id];
+    });
+    socket.on('syncDroppedEggs', (serverDroppedEggs) => {
+      sharedDroppedEggs = Array.isArray(serverDroppedEggs) ? serverDroppedEggs : [];
+    });
+  }
 
   function reiniciarHuevosDeNoche() {
     eggs.length = 0;
@@ -481,12 +550,12 @@ function initGame(savedData) {
     bosses.forEach((boss) => { boss.x = boss.homeX; boss.y = boss.homeY; boss.chasing = null; });
     player.carrying = null;
     document.getElementById('dropEggBtn').style.display = 'none';
-    say("🌙 ¡Noche! Los huevos eclosionan x30 más rápido.");
+    say("🌙 ¡Noche! Los huevos eclosionan x100 más rápido.");
   }
 
   function nearestEgg(){
    let result=null,best=125;
-   for(const e of eggs){
+   for(const e of getVisibleEggs()){
     if(e.stolen||e.carried)continue;
     const d=Math.hypot(player.x-e.x,player.y-e.y);
     if(d<best){best=d;result=e}
@@ -504,15 +573,26 @@ function initGame(savedData) {
    const e=nearestEgg();
    if(!e){say('Acércate a un huevo y presiona E.');return}
    const z=zones[e.zone];
-   if(player.power<z.need){ say(`Necesitas poder para robar aquí.`); return; }
+   const isSharedDropped = sharedDroppedEggs.some(item => item.id === e.id);
+   if(!isSharedDropped && player.power<z.need){ say(`Necesitas ${fmt(z.need)} de poder para robar en ${z.name}.`); return; }
    if(player.inventory.length>=player.capacity){ say('Inventario lleno.'); return; }
    
-   e.stolen=true;e.carried=true;player.carrying=e;
-   eggs = eggs.filter(item => item.id !== e.id);
-   if(bosses[e.zone]) bosses[e.zone].chasing=e.id;
+   e.stolen=!isSharedDropped;
+   e.carried=true;
+   player.carrying=e;
+
+   if (isSharedDropped) {
+     sharedDroppedEggs = sharedDroppedEggs.filter(item => item.id !== e.id);
+     if (socket && socket.connected) {
+       socket.emit('takeDroppedEgg', e.id);
+     }
+   } else {
+     eggs = eggs.filter(item => item.id !== e.id);
+     if(bosses[e.zone]) bosses[e.zone].chasing=e.id;
+   }
 
    document.getElementById('dropEggBtn').style.display = 'block';
-   say('¡Huevo robado!');
+   say((e.special?'✨ ¡HUEVO ESPECIAL! ':'')+'¡Agarraste un huevo de '+z.name+'! Llévalo a la zona segura o al jardín.');
   }
   function deliverEgg(){
    const e=player.carrying;if(!e)return;
@@ -522,7 +602,7 @@ function initGame(savedData) {
    if (!isAdmin) player.money+=zones[e.zone].reward;
    resetBoss(e);player.carrying=null;
    document.getElementById('dropEggBtn').style.display = 'none';
-   say(`¡Huevo entregado!`);
+   say(`¡Huevo entregado! +${fmt(zones[e.zone].reward)} monedas.`);
    updateHud();saveGame();
   }
   function plantEgg(){
@@ -567,7 +647,8 @@ function initGame(savedData) {
    if(socket && socket.connected) socket.emit('playerMovement', { x: player.x, z: player.y });
   }
   function updateInventory(dt){
-   const multiplicadorVelocidad = night ? 30 : 1;
+   const multiplicadorVelocidad = night ? 100 : 1;
+   let hatchedAny = false;
    for(const e of player.inventory){
     if(e.timer>0){
      e.timer -= dt * multiplicadorVelocidad;
@@ -577,12 +658,15 @@ function initGame(savedData) {
       if(e.zone===11)name=angelCycle[(day-1)%3];
       creatures.push({name,zone:e.zone,money:z.income,x:GARDEN_X+rand(25,260),y:GARDEN_Y+rand(-45,55)});
       e.opened=true;
-      say(`¡Eclosionó ${name}!`);
-      saveGame();
+      hatchedAny = true;
+      say(`¡Eclosionó ${name}! Produce ${fmt(z.income)}/s.`);
      }
     }
    }
-   player.inventory=player.inventory.filter(e=>!e.opened);
+   if (hatchedAny) {
+     player.inventory=player.inventory.filter(e=>!e.opened);
+     saveGame();
+   }
   }
   function updateEvents(now){
    if(!night && now - phaseStart >= DURACION_DIA){
@@ -607,6 +691,30 @@ function initGame(savedData) {
      player.power = 1e308;
      return;
    }
+   let total=0;
+   for(const c of creatures)total+=c.money*seconds;
+   if(total) player.money+=total;
+
+   if(autoBuy) {
+     let boughtAny = false;
+     while(true) {
+       const cost = speedPrice();
+       if(player.money >= cost) {
+         player.money -= cost;
+         const increase = amount();
+         player.power += increase;
+         player.speed = Math.min(22, 10 + Math.floor(Math.log10(player.power + 1) * 1.2));
+         boughtAny = true;
+       } else {
+         break;
+       }
+     }
+     if(boughtAny) {
+       updateHud();
+       updateShop();
+     }
+   }
+   saveGame();
   }
   function updateHud(){
    $('money').textContent=fmt(player.money);$('speed').textContent=fmt(player.power);
@@ -689,7 +797,7 @@ function initGame(savedData) {
    ctx.fillStyle='#7be3ff';ctx.fillRect(tx+1,ty-72,35,16);
    drawText('TIENDA',tx,ty-82,13);drawText('B: comprar',tx,ty+52,12);
 
-   for(const e of eggs)if(!e.carried)drawEgg(e);
+   for(const e of getVisibleEggs())drawEgg(e);
    for(const b of bosses){
     const x=b.x-cameraX;
     if(x>-60&&x<W+60){drawText(zones[b.zone].boss,x,b.y,32);drawText('JEFE',x,b.y+23,10)}
@@ -712,7 +820,7 @@ function initGame(savedData) {
    }
    if(night){
     ctx.fillStyle='#0006';ctx.fillRect(0,0,W,H);
-    drawText('🌙 NOCHE (x30 VELOCIDAD)',W/2,110,19);
+    drawText('🌙 NOCHE (x100 VELOCIDAD)',W/2,110,19);
    }
    if(nearBase()||nearTreadmill())drawText('Presiona B para abrir tienda',Math.max(180,Math.min(W-180,px)),H-22,14);
   }
@@ -745,7 +853,8 @@ function initGame(savedData) {
   window.addEventListener('keyup',e=>keys[e.code]=false);
   window.addEventListener('blur',()=>keys={});
 
-  setInterval(saveGame, 15000);
+  saveGame();
+  setInterval(saveGame, 5000);
   createWorld();
   updateHud();
   requestAnimationFrame(loop);
